@@ -1,0 +1,94 @@
+version: "3.8"
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: trading_mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: trading_db
+      MYSQL_USER: trading_user
+      MYSQL_PASSWORD: trading_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - trading_network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h",
+          "localhost",
+          "-uroot",
+          "-prootpassword",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  market-streamer:
+    build: ./market-streamer
+    container_name: market_streamer
+    ports:
+      - "5555:5555"
+    networks:
+      - trading_network
+    restart: unless-stopped
+    environment:
+      - ZMQ_PORT=5555
+
+  order-manager:
+    build: ./order-manager
+    container_name: order_manager
+    ports:
+      - "8000:8000"
+    depends_on:
+      - mysql
+      - market-streamer
+    networks:
+      - trading_network
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=mysql+pymysql://trading_user:trading_password@mysql:3306/trading_db
+      - ZMQ_SUBSCRIBER_URL=tcp://market-streamer:5555
+
+  trading-algo:
+    build: ./trading-algo
+    container_name: trading_algo
+    depends_on:
+      - market-streamer
+      - order-manager
+    networks:
+      - trading_network
+    restart: unless-stopped
+    environment:
+      - ZMQ_SUBSCRIBER_URL=tcp://market-streamer:5555
+      - ORDER_MANAGER_URL=http://order_manager:8000
+      - PRICE_THRESHOLD=0.001
+    ports:
+      - "9000:9000"
+
+  frontend:
+    build: ./frontend
+    container_name: trading_frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - order-manager
+    networks:
+      - trading_network
+    restart: unless-stopped
+    environment:
+      - NEXT_PUBLIC_API_URL=http://order_manager:8000
+      - NEXT_PUBLIC_WS_URL=ws://order_manager:8000/ws
+
+volumes:
+  mysql_data:
+
+networks:
+  trading_network:
+    driver: bridge
